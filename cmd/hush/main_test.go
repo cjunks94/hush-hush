@@ -58,15 +58,16 @@ func TestRun_LoginMissingFlagsExitsOne(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	code := run([]string{"login", "--url", "https://example"}, &out, &errBuf)
 	if code != 1 {
-		t.Errorf("exit code = %d, want 1", code)
+		t.Errorf("exit code = %d, want 1, stderr=%s", code, errBuf.String())
 	}
 }
 
-func TestCmdLogin_WritesConfig(t *testing.T) {
+func TestCmdLogin_WritesConfigAndReportsPath(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HUSH_CONFIG_DIR", dir)
 
-	if err := cmdLogin([]string{"--url", "https://example", "--token", "tok"}); err != nil {
+	var out bytes.Buffer
+	if err := cmdLogin([]string{"--url", "https://example", "--token", "tok"}, &out); err != nil {
 		t.Fatalf("cmdLogin: %v", err)
 	}
 
@@ -77,17 +78,35 @@ func TestCmdLogin_WritesConfig(t *testing.T) {
 	if !strings.Contains(string(raw), "https://example") || !strings.Contains(string(raw), "tok") {
 		t.Errorf("config missing expected values: %s", raw)
 	}
+	if !strings.Contains(out.String(), "config saved to") {
+		t.Errorf("expected success message on injected stdout, got %q", out.String())
+	}
 }
 
 func TestCmdLogin_MissingFlags(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HUSH_CONFIG_DIR", dir)
 
-	if err := cmdLogin([]string{"--url", "https://example"}); err == nil {
+	var out bytes.Buffer
+	if err := cmdLogin([]string{"--url", "https://example"}, &out); err == nil {
 		t.Error("expected error when --token missing")
 	}
-	if err := cmdLogin([]string{"--token", "tok"}); err == nil {
+	if err := cmdLogin([]string{"--token", "tok"}, &out); err == nil {
 		t.Error("expected error when --url missing")
+	}
+}
+
+func TestCmdLogin_UnknownFlagReturnsError(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HUSH_CONFIG_DIR", dir)
+
+	var out bytes.Buffer
+	err := cmdLogin([]string{"--url", "https://example", "--token", "tok", "--bogus"}, &out)
+	if err == nil {
+		t.Fatal("expected parse error from unknown flag, got nil")
+	}
+	if !strings.Contains(err.Error(), "login:") {
+		t.Errorf("expected error to be wrapped with 'login:', got %v", err)
 	}
 }
 
@@ -114,7 +133,8 @@ func TestCmdHealth_ReachableAndAuthOK(t *testing.T) {
 	t.Setenv("HUSH_URL", "")
 	t.Setenv("HUSH_TOKEN", "")
 
-	err := cmdHealth(context.Background(), []string{"--url", srv.URL, "--token", "tok"})
+	var out bytes.Buffer
+	err := cmdHealth(context.Background(), []string{"--url", srv.URL, "--token", "tok"}, &out)
 	if err != nil {
 		t.Fatalf("cmdHealth: %v", err)
 	}
@@ -126,6 +146,9 @@ func TestCmdHealth_ReachableAndAuthOK(t *testing.T) {
 	}
 	if listAuth != "Bearer tok" {
 		t.Errorf("auth header = %q, want %q", listAuth, "Bearer tok")
+	}
+	if !strings.Contains(out.String(), "reachable") || !strings.Contains(out.String(), "auth: ok") {
+		t.Errorf("expected reachable + auth ok on injected stdout, got %q", out.String())
 	}
 }
 
@@ -144,12 +167,16 @@ func TestCmdHealth_NoTokenSkipsAuthCheck(t *testing.T) {
 	t.Setenv("HUSH_URL", "")
 	t.Setenv("HUSH_TOKEN", "")
 
-	err := cmdHealth(context.Background(), []string{"--url", srv.URL})
+	var out bytes.Buffer
+	err := cmdHealth(context.Background(), []string{"--url", srv.URL}, &out)
 	if err != nil {
 		t.Fatalf("cmdHealth: %v", err)
 	}
 	if listHit {
 		t.Error("/v1/secrets should not be hit when no token is configured")
+	}
+	if !strings.Contains(out.String(), "auth: skipped") {
+		t.Errorf("expected 'auth: skipped' on injected stdout, got %q", out.String())
 	}
 }
 
@@ -159,7 +186,8 @@ func TestCmdHealth_NoURLConfigured(t *testing.T) {
 	t.Setenv("HUSH_URL", "")
 	t.Setenv("HUSH_TOKEN", "")
 
-	err := cmdHealth(context.Background(), nil)
+	var out bytes.Buffer
+	err := cmdHealth(context.Background(), nil, &out)
 	if err == nil {
 		t.Fatal("expected error when no URL configured")
 	}
@@ -184,11 +212,37 @@ func TestCmdHealth_AuthCheckFails(t *testing.T) {
 	t.Setenv("HUSH_URL", "")
 	t.Setenv("HUSH_TOKEN", "")
 
-	err := cmdHealth(context.Background(), []string{"--url", srv.URL, "--token", "wrong"})
+	var out bytes.Buffer
+	err := cmdHealth(context.Background(), []string{"--url", srv.URL, "--token", "wrong"}, &out)
 	if err == nil {
 		t.Fatal("expected auth error")
 	}
 	if !strings.Contains(err.Error(), "auth check failed") {
 		t.Errorf("got %v, want 'auth check failed'", err)
+	}
+}
+
+func TestCmdHealth_ContextCanceledShowsFriendlyMessage(t *testing.T) {
+	// Server hangs so the context cancellation wins the race.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	t.Setenv("HUSH_CONFIG_DIR", dir)
+	t.Setenv("HUSH_URL", "")
+	t.Setenv("HUSH_TOKEN", "")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // already canceled — first request returns context.Canceled
+
+	var out bytes.Buffer
+	err := cmdHealth(ctx, []string{"--url", srv.URL, "--token", "tok"}, &out)
+	if err == nil {
+		t.Fatal("expected error from canceled context")
+	}
+	if err.Error() != "interrupted" {
+		t.Errorf("got %q, want %q", err.Error(), "interrupted")
 	}
 }

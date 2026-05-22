@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -50,9 +51,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var err error
 	switch cmd {
 	case "login":
-		err = cmdLogin(rest)
+		err = cmdLogin(rest, stdout)
 	case "health":
-		err = cmdHealth(ctx, rest)
+		err = cmdHealth(ctx, rest, stdout)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -67,27 +68,47 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func cmdLogin(args []string) error {
-	fs := flag.NewFlagSet("login", flag.ExitOnError)
+// newFlagSet returns a FlagSet that surfaces parse errors via the return
+// value of Parse() instead of os.Exit-ing. Output is sent to io.Discard so
+// run()'s error path is the single source of the user-facing message —
+// without this, parse failures double-print (FlagSet auto-usage + our wrap).
+func newFlagSet(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	return fs
+}
+
+func cmdLogin(args []string, stdout io.Writer) error {
+	fs := newFlagSet("login")
 	url := fs.String("url", "", "Server base URL (required)")
 	token := fs.String("token", "", "Bearer token (required)")
-	_ = fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("login: %w", err)
+	}
 	if *url == "" || *token == "" {
 		return fmt.Errorf("login: --url and --token are required")
 	}
 	if err := saveConfigFile(Config{URL: *url, Token: *token}); err != nil {
 		return err
 	}
-	p, _ := configPath()
-	fmt.Printf("config saved to %s (mode 0600)\n", p)
+	p, err := configPath()
+	if err != nil {
+		// saveConfigFile already succeeded so the file IS on disk; we just
+		// can't report where. Surface the resolution error so the user knows
+		// to look manually instead of trusting an empty path in the message.
+		return fmt.Errorf("login: config written but path resolution failed: %w", err)
+	}
+	fmt.Fprintf(stdout, "config saved to %s (mode 0600)\n", p)
 	return nil
 }
 
-func cmdHealth(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("health", flag.ExitOnError)
+func cmdHealth(ctx context.Context, args []string, stdout io.Writer) error {
+	fs := newFlagSet("health")
 	flagURL := fs.String("url", "", "Server base URL (overrides config / HUSH_URL)")
 	flagToken := fs.String("token", "", "Bearer token (overrides config / HUSH_TOKEN)")
-	_ = fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("health: %w", err)
+	}
 
 	cfg, err := resolveConfig(*flagURL, *flagToken)
 	if err != nil {
@@ -99,17 +120,23 @@ func cmdHealth(ctx context.Context, args []string) error {
 
 	c := newClient(cfg.URL, cfg.Token)
 	if err := c.Health(ctx); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return fmt.Errorf("interrupted")
+		}
 		return fmt.Errorf("reachability check failed: %w", err)
 	}
-	fmt.Printf("%s: reachable\n", cfg.URL)
+	fmt.Fprintf(stdout, "%s: reachable\n", cfg.URL)
 
 	if cfg.Token == "" {
-		fmt.Println("auth: skipped (no token configured)")
+		fmt.Fprintln(stdout, "auth: skipped (no token configured)")
 		return nil
 	}
 	if err := c.AuthCheck(ctx); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return fmt.Errorf("interrupted")
+		}
 		return fmt.Errorf("auth check failed: %w", err)
 	}
-	fmt.Println("auth: ok")
+	fmt.Fprintln(stdout, "auth: ok")
 	return nil
 }

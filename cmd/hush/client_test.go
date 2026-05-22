@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -32,8 +33,8 @@ func TestDecodeError_StructuredJSON(t *testing.T) {
 		Body:       io.NopCloser(strings.NewReader(`{"error":"invalid token"}`)),
 	}
 	err := decodeError(resp)
-	apiErr, ok := err.(*apiError)
-	if !ok {
+	var apiErr *apiError
+	if !errors.As(err, &apiErr) {
 		t.Fatalf("got %T, want *apiError", err)
 	}
 	if apiErr.Status != 401 || apiErr.Message != "invalid token" {
@@ -47,8 +48,8 @@ func TestDecodeError_NonJSONBodyFallsBackToStatusText(t *testing.T) {
 		Body:       io.NopCloser(strings.NewReader(`<html>Bad Gateway</html>`)),
 	}
 	err := decodeError(resp)
-	apiErr, ok := err.(*apiError)
-	if !ok {
+	var apiErr *apiError
+	if !errors.As(err, &apiErr) {
 		t.Fatalf("got %T, want *apiError", err)
 	}
 	if apiErr.Status != 502 || apiErr.Message != "Bad Gateway" {
@@ -62,7 +63,10 @@ func TestDecodeError_EmptyBody(t *testing.T) {
 		Body:       io.NopCloser(strings.NewReader("")),
 	}
 	err := decodeError(resp)
-	apiErr := err.(*apiError)
+	var apiErr *apiError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("got %T, want *apiError", err)
+	}
 	if apiErr.Message != "Internal Server Error" {
 		t.Errorf("got message %q, want StatusText fallback", apiErr.Message)
 	}
@@ -126,8 +130,8 @@ func TestAuthCheck_401(t *testing.T) {
 
 	c := newClient(srv.URL, "bad")
 	err := c.AuthCheck(context.Background())
-	apiErr, ok := err.(*apiError)
-	if !ok {
+	var apiErr *apiError
+	if !errors.As(err, &apiErr) {
 		t.Fatalf("got %T, want *apiError", err)
 	}
 	if apiErr.Status != 401 {
