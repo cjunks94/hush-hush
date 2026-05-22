@@ -47,6 +47,10 @@ func loadConfigFile() (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
+	// #nosec G304 -- p is computed by configPath() from our own constants
+	// (HUSH_CONFIG_DIR override or os.UserConfigDir). There is no untrusted
+	// external input on this path; the user is reading their own config
+	// file from their own machine.
 	raw, err := os.ReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return cfg, nil
