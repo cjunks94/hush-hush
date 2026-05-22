@@ -5,6 +5,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -30,11 +31,18 @@ under hush/config.json (e.g. ~/.config/hush/config.json on Linux).
 `
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run dispatches a single CLI invocation. Split out from main() so tests
+// can drive it with arbitrary args and capture stdout/stderr without
+// process-level exec.
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) < 1 {
+		fmt.Fprint(stderr, usage)
+		return 2
 	}
-	cmd, args := os.Args[1], os.Args[2:]
+	cmd, rest := args[0], args[1:]
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -42,20 +50,21 @@ func main() {
 	var err error
 	switch cmd {
 	case "login":
-		err = cmdLogin(args)
+		err = cmdLogin(rest)
 	case "health":
-		err = cmdHealth(ctx, args)
+		err = cmdHealth(ctx, rest)
 	case "help", "-h", "--help":
-		fmt.Print(usage)
-		return
+		fmt.Fprint(stdout, usage)
+		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n%s", cmd, usage)
-		os.Exit(2)
+		fmt.Fprintf(stderr, "unknown command: %s\n\n%s", cmd, usage)
+		return 2
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
 	}
+	return 0
 }
 
 func cmdLogin(args []string) error {

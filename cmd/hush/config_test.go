@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -126,6 +127,19 @@ func TestLoadConfigFile_MalformedJSON(t *testing.T) {
 	}
 	if _, err := loadConfigFile(); err == nil {
 		t.Fatal("expected error for malformed JSON, got nil")
+	}
+}
+
+func TestConfigPath_DefaultsToOSUserConfigDir(t *testing.T) {
+	// With HUSH_CONFIG_DIR explicitly empty, configPath falls back to
+	// os.UserConfigDir + "hush/config.json".
+	t.Setenv("HUSH_CONFIG_DIR", "")
+	p, err := configPath()
+	if err != nil {
+		t.Fatalf("configPath: %v", err)
+	}
+	if !strings.HasSuffix(filepath.ToSlash(p), "hush/config.json") {
+		t.Errorf("path %q does not end with hush/config.json", p)
 	}
 }
 
