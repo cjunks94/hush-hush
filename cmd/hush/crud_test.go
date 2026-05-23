@@ -536,6 +536,100 @@ func TestClient_ListSurfaceServerError(t *testing.T) {
 	}
 }
 
+func TestValueSource_FileMissingPath(t *testing.T) {
+	_, err := valueSource{fromFile: filepath.Join(t.TempDir(), "missing")}.resolve()
+	if err == nil {
+		t.Fatal("expected error reading missing file")
+	}
+}
+
+func TestValueSource_StdinNilReader(t *testing.T) {
+	_, err := valueSource{fromStdin: true, stdin: nil}.resolve()
+	if err == nil {
+		t.Fatal("expected error when stdin reader is nil")
+	}
+}
+
+func TestValueSource_TTYWithoutPromptFunc(t *testing.T) {
+	_, err := valueSource{isTTY: func() bool { return true }, readPass: nil}.resolve()
+	if err == nil {
+		t.Fatal("expected error when TTY but no prompt func wired")
+	}
+}
+
+func TestCmdGet_NotFoundSurfaceError(t *testing.T) {
+	fs := newFakeServer(t)
+	// gets is empty so any GET returns 404
+	setEnvConfig(t, fs.srv.URL, "tok")
+
+	var out bytes.Buffer
+	err := cmdGet(context.Background(), []string{"missing"}, &out)
+	if err == nil {
+		t.Fatal("expected not-found error")
+	}
+}
+
+func TestCmdPut_ServerErrorSurfaced(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(500)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "db down"})
+	}))
+	defer srv.Close()
+	setEnvConfig(t, srv.URL, "tok")
+
+	var out bytes.Buffer
+	err := cmdPut(context.Background(), []string{"foo", "v"}, nil, &out)
+	if err == nil {
+		t.Fatal("expected server error to surface")
+	}
+}
+
+func TestCmdList_ServerErrorSurfaced(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(500)
+	}))
+	defer srv.Close()
+	setEnvConfig(t, srv.URL, "tok")
+
+	var out bytes.Buffer
+	err := cmdList(context.Background(), nil, &out)
+	if err == nil {
+		t.Fatal("expected server error to surface")
+	}
+}
+
+func TestCmdDelete_ServerErrorSurfaced(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(500)
+	}))
+	defer srv.Close()
+	setEnvConfig(t, srv.URL, "tok")
+
+	var out bytes.Buffer
+	err := cmdDelete(context.Background(), []string{"foo"}, &out)
+	if err == nil {
+		t.Fatal("expected server error to surface")
+	}
+}
+
+func TestCmdDelete_MissingNameError(t *testing.T) {
+	setEnvConfig(t, "https://example", "tok")
+	var out bytes.Buffer
+	err := cmdDelete(context.Background(), nil, &out)
+	if err == nil || !strings.Contains(err.Error(), "NAME is required") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestCmdPut_MissingNameError(t *testing.T) {
+	setEnvConfig(t, "https://example", "tok")
+	var out bytes.Buffer
+	err := cmdPut(context.Background(), nil, nil, &out)
+	if err == nil || !strings.Contains(err.Error(), "NAME is required") {
+		t.Errorf("got %v", err)
+	}
+}
+
 func TestClient_DeleteSurfaceServerError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(500)

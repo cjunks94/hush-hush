@@ -54,6 +54,11 @@ func newClient(baseURL, token string) *client {
 
 // do builds a request and dispatches it. Caller owns the returned response
 // body and must close it.
+//
+// #nosec G107 G104 G704 -- this is a CLI HTTP client. The "tainted" inputs
+// gosec flags (c.baseURL from --url/config, name from `hush get NAME`) ARE
+// the user's intended destination. SSRF taint analysis is the wrong threat
+// model for client-side software the user runs against their own server.
 func (c *client) do(ctx context.Context, method, path string, auth bool, body io.Reader) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
