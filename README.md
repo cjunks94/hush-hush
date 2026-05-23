@@ -24,7 +24,7 @@ A tiny HTTPS API for storing your own API keys, database URLs, and OAuth secrets
 
 **Server-side encryption is intentional.** The master key is provided as an environment variable to the running process. If the host is compromised, both key and ciphertext are exposed — this design protects against stolen DB backups / volume snapshots, not host compromise.
 
-If you need client-side encryption (the user types a passphrase to decrypt locally), use Bitwarden / Vaultwarden instead. A future v2 here may add client-side crypto when there's a CLI to drive it.
+If you need client-side encryption (the user types a passphrase to decrypt locally), use Bitwarden / Vaultwarden instead. A v2 effort will revisit this now that the CLI exists.
 
 **Single-user.** A single bearer token guards all routes. No users, no ACLs, no audit log.
 

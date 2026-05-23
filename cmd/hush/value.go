@@ -69,7 +69,8 @@ func (v valueSource) resolve() (string, error) {
 
 // readFromFile reads the entire file and trims a single trailing newline
 // pair so editors that auto-append "\n" don't store an off-by-one secret.
-// Interior whitespace and leading whitespace are preserved.
+// Interior and leading whitespace are preserved; multi-newline endings
+// keep all but the last newline (the "intentional" ones).
 func readFromFile(path string) (string, error) {
 	// #nosec G304 -- path comes from a user-controlled CLI flag, which is
 	// the entire point: read what the user pointed us at.
@@ -77,7 +78,7 @@ func readFromFile(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
-	return strings.TrimRight(string(b), "\r\n"), nil
+	return trimOneTrailingNewline(string(b)), nil
 }
 
 func readFromStream(r io.Reader) (string, error) {
@@ -88,7 +89,21 @@ func readFromStream(r io.Reader) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read stdin: %w", err)
 	}
-	return strings.TrimRight(string(b), "\r\n"), nil
+	return trimOneTrailingNewline(string(b)), nil
+}
+
+// trimOneTrailingNewline strips a single trailing newline sequence (CRLF,
+// LF, or CR) and nothing more. Using strings.TrimRight with a "\r\n"
+// cutset would strip ALL trailing CR/LF bytes, silently rewriting inputs
+// that intentionally end with multiple newlines.
+func trimOneTrailingNewline(s string) string {
+	switch {
+	case strings.HasSuffix(s, "\r\n"):
+		return s[:len(s)-2]
+	case strings.HasSuffix(s, "\n"), strings.HasSuffix(s, "\r"):
+		return s[:len(s)-1]
+	}
+	return s
 }
 
 // promptNoEcho reads a secret from the terminal without echoing it. Used

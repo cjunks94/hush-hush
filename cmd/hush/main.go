@@ -206,6 +206,9 @@ func cmdGet(ctx context.Context, args []string, stdout io.Writer) error {
 	if err := fs.Parse(rest); err != nil {
 		return fmt.Errorf("get: %w", err)
 	}
+	if extra := fs.Args(); len(extra) > 0 {
+		return fmt.Errorf("get: unexpected arguments: %s", strings.Join(extra, " "))
+	}
 	if name == "" {
 		return errors.New("get: NAME is required")
 	}
@@ -240,6 +243,16 @@ func cmdPut(ctx context.Context, args []string, stdin io.Reader, stdout io.Write
 	if err := fs.Parse(rest); err != nil {
 		return fmt.Errorf("put: %w", err)
 	}
+	// Promote a single trailing positional to the value if one wasn't
+	// already supplied before the flags — so `hush put foo --url=X bar`
+	// works the same as `hush put foo bar --url=X`. Anything beyond that
+	// is a user mistake; refuse instead of silently dropping it.
+	switch extra := fs.Args(); {
+	case positionalValue == "" && len(extra) == 1:
+		positionalValue = extra[0]
+	case len(extra) > 0:
+		return fmt.Errorf("put: unexpected arguments: %s", strings.Join(extra, " "))
+	}
 	if name == "" {
 		return errors.New("put: NAME is required")
 	}
@@ -261,15 +274,14 @@ func cmdPut(ctx context.Context, args []string, stdin io.Reader, stdout io.Write
 	if err != nil {
 		return err
 	}
-	res, err := c.Put(ctx, name, value)
-	if err != nil {
+	if _, err := c.Put(ctx, name, value); err != nil {
 		return wrapErr("put", err)
 	}
-	action := "updated"
-	if res.CreatedAt == res.UpdatedAt {
-		action = "created"
-	}
-	fmt.Fprintf(stdout, "%s: %s\n", name, action)
+	// "saved" instead of "created"/"updated": the server's response is
+	// {name, created_at, updated_at} with second-resolution timestamps, so
+	// a put-then-put within the same second is indistinguishable from a
+	// fresh create. Better unambiguous than fast-and-loose.
+	fmt.Fprintf(stdout, "%s: saved\n", name)
 	return nil
 }
 
@@ -279,6 +291,9 @@ func cmdDelete(ctx context.Context, args []string, stdout io.Writer) error {
 	flagURL, flagToken := connFlags(fs)
 	if err := fs.Parse(rest); err != nil {
 		return fmt.Errorf("delete: %w", err)
+	}
+	if extra := fs.Args(); len(extra) > 0 {
+		return fmt.Errorf("delete: unexpected arguments: %s", strings.Join(extra, " "))
 	}
 	if name == "" {
 		return errors.New("delete: NAME is required")
@@ -300,6 +315,9 @@ func cmdList(ctx context.Context, args []string, stdout io.Writer) error {
 	asJSON := fs.Bool("json", false, "Output as JSON array instead of a table")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("list: %w", err)
+	}
+	if extra := fs.Args(); len(extra) > 0 {
+		return fmt.Errorf("list: unexpected arguments: %s", strings.Join(extra, " "))
 	}
 	c, err := resolveClient(*flagURL, *flagToken)
 	if err != nil {

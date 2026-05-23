@@ -279,7 +279,7 @@ func TestCmdGet_MissingNameError(t *testing.T) {
 	}
 }
 
-func TestCmdPut_PositionalValue_Created(t *testing.T) {
+func TestCmdPut_PositionalValueSaves(t *testing.T) {
 	srv := newFakeServer(t)
 	setEnvConfig(t, srv.srv.URL, "tok")
 
@@ -288,11 +288,27 @@ func TestCmdPut_PositionalValue_Created(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cmdPut: %v", err)
 	}
-	if !strings.Contains(out.String(), "foo: created") {
-		t.Errorf("expected 'foo: created', got %q", out.String())
+	if !strings.Contains(out.String(), "foo: saved") {
+		t.Errorf("expected 'foo: saved', got %q", out.String())
 	}
 	if srv.gets["foo"].Value != "bar" {
 		t.Errorf("server didn't receive value: %+v", srv.gets["foo"])
+	}
+}
+
+func TestCmdPut_ValueAfterFlags(t *testing.T) {
+	// `hush put foo --url=X bar` — stdlib flag stops parsing positionals
+	// at the first non-flag, but cmdPut should still pick up "bar" as the
+	// value if it's the only trailing positional.
+	srv := newFakeServer(t)
+	setEnvConfig(t, "https://wrong.invalid", "tok") // force --url override path
+	var out bytes.Buffer
+	err := cmdPut(context.Background(), []string{"foo", "--url=" + srv.srv.URL, "bar"}, nil, &out)
+	if err != nil {
+		t.Fatalf("cmdPut: %v", err)
+	}
+	if srv.gets["foo"].Value != "bar" {
+		t.Errorf("server got %q, want %q", srv.gets["foo"].Value, "bar")
 	}
 }
 
@@ -331,7 +347,7 @@ func TestCmdPut_FromFile(t *testing.T) {
 	}
 }
 
-func TestCmdPut_DetectsUpdateVsCreate(t *testing.T) {
+func TestCmdPut_SecondPutAlsoSaves(t *testing.T) {
 	srv := newFakeServer(t)
 	setEnvConfig(t, srv.srv.URL, "tok")
 
@@ -343,8 +359,11 @@ func TestCmdPut_DetectsUpdateVsCreate(t *testing.T) {
 	if err := cmdPut(context.Background(), []string{"foo", "second"}, nil, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "foo: updated") {
-		t.Errorf("second put: expected 'foo: updated', got %q", out.String())
+	if !strings.Contains(out.String(), "foo: saved") {
+		t.Errorf("expected 'foo: saved' on second put, got %q", out.String())
+	}
+	if srv.gets["foo"].Value != "second" {
+		t.Errorf("value not updated: %+v", srv.gets["foo"])
 	}
 }
 
@@ -618,6 +637,64 @@ func TestCmdDelete_MissingNameError(t *testing.T) {
 	err := cmdDelete(context.Background(), nil, &out)
 	if err == nil || !strings.Contains(err.Error(), "NAME is required") {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestCmdGet_ExtraPositionalErrors(t *testing.T) {
+	setEnvConfig(t, "https://example", "tok")
+	var out bytes.Buffer
+	err := cmdGet(context.Background(), []string{"foo", "extra"}, &out)
+	if err == nil || !strings.Contains(err.Error(), "unexpected arguments") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestCmdDelete_ExtraPositionalErrors(t *testing.T) {
+	setEnvConfig(t, "https://example", "tok")
+	var out bytes.Buffer
+	err := cmdDelete(context.Background(), []string{"foo", "extra"}, &out)
+	if err == nil || !strings.Contains(err.Error(), "unexpected arguments") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestCmdList_ExtraPositionalErrors(t *testing.T) {
+	setEnvConfig(t, "https://example", "tok")
+	var out bytes.Buffer
+	err := cmdList(context.Background(), []string{"unexpected"}, &out)
+	if err == nil || !strings.Contains(err.Error(), "unexpected arguments") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestCmdPut_TooManyPositionalsErrors(t *testing.T) {
+	setEnvConfig(t, "https://example", "tok")
+	var out bytes.Buffer
+	// `hush put foo bar --url=X baz` — bar takes the value slot, baz is left over.
+	err := cmdPut(context.Background(), []string{"foo", "bar", "--url=https://x", "baz"}, nil, &out)
+	if err == nil || !strings.Contains(err.Error(), "unexpected arguments") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestTrimOneTrailingNewline(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"", ""},
+		{"abc", "abc"},
+		{"abc\n", "abc"},
+		{"abc\r\n", "abc"},
+		{"abc\r", "abc"},
+		{"abc\n\n", "abc\n"},     // only one stripped
+		{"abc\n\n\n", "abc\n\n"}, // only one stripped
+		{"abc\r\n\r\n", "abc\r\n"},
+		{"\n", ""},
+	}
+	for _, tc := range cases {
+		if got := trimOneTrailingNewline(tc.in); got != tc.want {
+			t.Errorf("trim(%q): got %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 
