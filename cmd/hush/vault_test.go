@@ -174,6 +174,14 @@ func TestDeriveKey_RejectsEmptySalt(t *testing.T) {
 	}
 }
 
+func TestDeriveKey_RejectsMalformedBase64Salt(t *testing.T) {
+	params := testKDFParams(t)
+	params.Salt = "!!!not-valid-base64!!!"
+	if _, err := deriveKey("x", params); err == nil {
+		t.Errorf("expected error on malformed base64 salt")
+	}
+}
+
 func TestDeriveKey_RejectsZeroCostParams(t *testing.T) {
 	params := testKDFParams(t)
 	params.Iterations = 0
