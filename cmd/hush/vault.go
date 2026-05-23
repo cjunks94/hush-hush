@@ -197,9 +197,14 @@ func saveNewVault(cfg VaultConfig) error {
 	}
 	if _, werr := f.Write(raw); werr != nil {
 		_ = f.Close()
+		// Clean up the empty/partial file so retries don't dead-end on
+		// errVaultExists. Ignore the remove error: if it also fails the
+		// user has a worse problem than we can hide.
+		_ = os.Remove(p)
 		return fmt.Errorf("write vault: %w", werr)
 	}
 	if cerr := f.Close(); cerr != nil {
+		_ = os.Remove(p)
 		return fmt.Errorf("write vault: %w", cerr)
 	}
 	return nil
