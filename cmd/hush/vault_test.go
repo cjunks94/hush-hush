@@ -177,8 +177,14 @@ func TestDeriveKey_RejectsEmptySalt(t *testing.T) {
 func TestDeriveKey_RejectsMalformedBase64Salt(t *testing.T) {
 	params := testKDFParams(t)
 	params.Salt = "!!!not-valid-base64!!!"
-	if _, err := deriveKey("x", params); err == nil {
-		t.Errorf("expected error on malformed base64 salt")
+	_, err := deriveKey("x", params)
+	if err == nil {
+		t.Fatal("expected error on malformed base64 salt")
+	}
+	// Lock in the specific failure shape so a future refactor that
+	// turns this into a misleading "decrypt failed" gets caught.
+	if !strings.Contains(err.Error(), "decode salt") {
+		t.Errorf("got %v, want error wrapping 'decode salt'", err)
 	}
 }
 
@@ -269,8 +275,63 @@ func TestLoadVault_MalformedJSON(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, vaultFileName), []byte("not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadVault(); err == nil {
-		t.Fatal("expected parse error")
+	if _, err := loadVault(); !errors.Is(err, errBadVaultFormat) {
+		t.Errorf("got %v, want errBadVaultFormat", err)
+	}
+}
+
+func TestLoadVault_RejectsEmptyVerify(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HUSH_CONFIG_DIR", dir)
+	raw, _ := json.Marshal(VaultConfig{Version: 1, KDF: testKDFParams(t), Verify: ""})
+	if err := os.WriteFile(filepath.Join(dir, vaultFileName), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadVault(); !errors.Is(err, errBadVaultFormat) {
+		t.Errorf("got %v, want errBadVaultFormat", err)
+	}
+}
+
+func TestLoadVault_RejectsZeroKDFCost(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HUSH_CONFIG_DIR", dir)
+	params := testKDFParams(t)
+	params.Iterations = 0 // zero cost: silently weakens derived key
+	raw, _ := json.Marshal(VaultConfig{Version: 1, KDF: params, Verify: "hh2:abc"})
+	if err := os.WriteFile(filepath.Join(dir, vaultFileName), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadVault(); !errors.Is(err, errBadVaultFormat) {
+		t.Errorf("got %v, want errBadVaultFormat", err)
+	}
+}
+
+func TestLoadVault_RejectsInvalidSalt(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HUSH_CONFIG_DIR", dir)
+	params := testKDFParams(t)
+	params.Salt = "!!!not-base64!!!"
+	raw, _ := json.Marshal(VaultConfig{Version: 1, KDF: params, Verify: "hh2:abc"})
+	if err := os.WriteFile(filepath.Join(dir, vaultFileName), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadVault(); !errors.Is(err, errBadVaultFormat) {
+		t.Errorf("got %v, want errBadVaultFormat", err)
+	}
+}
+
+func TestSaveNewVault_RefusesOverwriteAtomically(t *testing.T) {
+	// Exercises the O_EXCL race-free path in saveNewVault directly,
+	// independent of the existence check in cmdInit. Calling twice
+	// with the same path must return errVaultExists the second time
+	// even though the cmdInit preflight isn't in the picture.
+	t.Setenv("HUSH_CONFIG_DIR", t.TempDir())
+	cfg := VaultConfig{Version: 1, KDF: testKDFParams(t), Verify: "hh2:dummy"}
+	if err := saveNewVault(cfg); err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+	if err := saveNewVault(cfg); !errors.Is(err, errVaultExists) {
+		t.Errorf("got %v, want errVaultExists on second write", err)
 	}
 }
 

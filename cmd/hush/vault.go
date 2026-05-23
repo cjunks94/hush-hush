@@ -107,16 +107,10 @@ func vaultPath() (string, error) {
 // initVault creates a new vault.json with the given passphrase and KDF
 // params. Returns errVaultExists if the file is already present —
 // re-initialization would silently strand existing client-encrypted
-// secrets, so we refuse explicitly.
+// secrets, so we refuse explicitly. The existence check happens during
+// the actual write via O_EXCL so two concurrent inits can't both pass a
+// pre-check and overwrite each other.
 func initVault(passphrase string, params KDFParams) (VaultConfig, error) {
-	p, err := vaultPath()
-	if err != nil {
-		return VaultConfig{}, err
-	}
-	if _, err := os.Stat(p); err == nil {
-		return VaultConfig{}, errVaultExists
-	}
-
 	key, err := deriveKey(passphrase, params)
 	if err != nil {
 		return VaultConfig{}, err
@@ -126,14 +120,17 @@ func initVault(passphrase string, params KDFParams) (VaultConfig, error) {
 		return VaultConfig{}, fmt.Errorf("create verify blob: %w", err)
 	}
 	cfg := VaultConfig{Version: 1, KDF: params, Verify: verify}
-	if err := saveVault(cfg); err != nil {
+	if err := saveNewVault(cfg); err != nil {
 		return VaultConfig{}, err
 	}
 	return cfg, nil
 }
 
 // loadVault reads vault.json. Returns errVaultMissing if the file
-// doesn't exist (so callers can distinguish "not set up" from "broken").
+// doesn't exist (so callers can distinguish "not set up" from "broken")
+// and errBadVaultFormat for any structural defect — missing/zero KDF
+// params, empty Verify, undecodable salt. Validating up front means
+// downstream decrypt failures can only mean "wrong passphrase".
 func loadVault() (VaultConfig, error) {
 	var cfg VaultConfig
 	p, err := vaultPath()
@@ -150,7 +147,7 @@ func loadVault() (VaultConfig, error) {
 		return cfg, fmt.Errorf("read vault: %w", err)
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return cfg, fmt.Errorf("parse vault: %w", err)
+		return cfg, fmt.Errorf("%w: parse: %v", errBadVaultFormat, err)
 	}
 	if cfg.Version != 1 {
 		return cfg, fmt.Errorf("%w: version %d", errBadVaultFormat, cfg.Version)
@@ -158,13 +155,24 @@ func loadVault() (VaultConfig, error) {
 	if cfg.KDF.Algorithm != kdfAlgorithmName {
 		return cfg, fmt.Errorf("%w: %s", errBadKDFAlgo, cfg.KDF.Algorithm)
 	}
+	if cfg.Verify == "" {
+		return cfg, fmt.Errorf("%w: missing verify blob", errBadVaultFormat)
+	}
+	if cfg.KDF.MemoryKiB == 0 || cfg.KDF.Iterations == 0 || cfg.KDF.Parallelism == 0 {
+		return cfg, fmt.Errorf("%w: zero KDF cost params", errBadVaultFormat)
+	}
+	salt, err := base64.StdEncoding.DecodeString(cfg.KDF.Salt)
+	if err != nil || len(salt) == 0 {
+		return cfg, fmt.Errorf("%w: invalid KDF salt", errBadVaultFormat)
+	}
 	return cfg, nil
 }
 
-// saveVault writes vault.json with 0600 perms, creating the parent dir
-// with 0700 if missing. Used by initVault and by any future re-key /
-// rotation tooling.
-func saveVault(cfg VaultConfig) error {
+// saveNewVault writes vault.json with 0600 perms using O_EXCL so the
+// write fails atomically if a vault already exists. Two concurrent
+// `hush init` calls can't both succeed — exactly one wins, the other
+// surfaces errVaultExists. Creates the parent dir with 0700 if missing.
+func saveNewVault(cfg VaultConfig) error {
 	p, err := vaultPath()
 	if err != nil {
 		return err
@@ -176,8 +184,23 @@ func saveVault(cfg VaultConfig) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(p, raw, vaultFileMode); err != nil {
+	// O_EXCL is the race-free version of "create iff not exist". Pairs
+	// with the user-facing errVaultExists so the CLI can map it to a
+	// friendly message.
+	// #nosec G304 -- p is computed from configPath(); see loadVault.
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, vaultFileMode)
+	if errors.Is(err, os.ErrExist) {
+		return errVaultExists
+	}
+	if err != nil {
 		return fmt.Errorf("write vault: %w", err)
+	}
+	if _, werr := f.Write(raw); werr != nil {
+		_ = f.Close()
+		return fmt.Errorf("write vault: %w", werr)
+	}
+	if cerr := f.Close(); cerr != nil {
+		return fmt.Errorf("write vault: %w", cerr)
 	}
 	return nil
 }

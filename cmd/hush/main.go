@@ -368,6 +368,19 @@ func cmdInit(args []string, stdout io.Writer, promptFn func(prompt string) (stri
 	if extra := fs.Args(); len(extra) > 0 {
 		return fmt.Errorf("init: unexpected arguments: %s", strings.Join(extra, " "))
 	}
+	// Preflight existence check: avoid asking for a passphrase if the
+	// operation can't succeed. saveNewVault still uses O_EXCL for the
+	// actual race-free guarantee — this is purely a UX optimization.
+	vp, err := vaultPath()
+	if err != nil {
+		return fmt.Errorf("init: %w", err)
+	}
+	if _, statErr := os.Stat(vp); statErr == nil {
+		return fmt.Errorf("init: %w", errVaultExists)
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return fmt.Errorf("init: %w", statErr)
+	}
+
 	p1, err := promptFn("vault passphrase: ")
 	if err != nil {
 		return fmt.Errorf("init: %w", err)
