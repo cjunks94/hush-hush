@@ -453,11 +453,20 @@ func TestVaultPath_AdjacentToConfigPath(t *testing.T) {
 
 func TestRun_InitDispatch(t *testing.T) {
 	t.Setenv("HUSH_CONFIG_DIR", t.TempDir())
-	// run() wires promptNoEcho directly, which would hang in tests.
-	// To exercise the dispatch case we call cmdInit through run by
-	// pre-seeding stdin so the no-op path is exercised; in practice the
-	// dispatch test for init is the integration in cmdInit's own tests.
-	// We just verify the help line mentions "init" so future users see it.
+	// `run init extra` dispatches to cmdInit, which rejects the leftover
+	// positional before calling promptNoEcho — so the TTY-prompting path
+	// is never reached and we can exercise the dispatch in a unit test.
+	var stdoutBuf, errBuf bytes.Buffer
+	code := run([]string{"init", "extra"}, nil, &stdoutBuf, &errBuf)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1 (init should reject extra args)", code)
+	}
+	if !strings.Contains(errBuf.String(), "unexpected arguments") {
+		t.Errorf("stderr missing expected error: %q", errBuf.String())
+	}
+}
+
+func TestRun_HelpListsInit(t *testing.T) {
 	var stdoutBuf, errBuf bytes.Buffer
 	code := run([]string{"help"}, nil, &stdoutBuf, &errBuf)
 	if code != 0 {
