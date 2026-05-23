@@ -320,6 +320,22 @@ func TestLoadVault_RejectsInvalidSalt(t *testing.T) {
 	}
 }
 
+func TestInitVault_PropagatesBadKDFParams(t *testing.T) {
+	// initVault's first step is deriveKey; bad params should surface
+	// directly without writing anything to disk.
+	t.Setenv("HUSH_CONFIG_DIR", t.TempDir())
+	bad := KDFParams{Algorithm: "scrypt", MemoryKiB: 8 * 1024, Iterations: 1, Parallelism: 1, Salt: "AAAA"}
+	_, err := initVault("p", bad)
+	if !errors.Is(err, errBadKDFAlgo) {
+		t.Errorf("got %v, want errBadKDFAlgo", err)
+	}
+	// Verify no vault file was written when the KDF rejected params.
+	p, _ := vaultPath()
+	if _, statErr := os.Stat(p); statErr == nil {
+		t.Errorf("vault file was written despite KDF rejection")
+	}
+}
+
 func TestSaveNewVault_RefusesOverwriteAtomically(t *testing.T) {
 	// Exercises the O_EXCL race-free path in saveNewVault directly,
 	// independent of the existence check in cmdInit. Calling twice
