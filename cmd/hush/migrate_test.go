@@ -198,6 +198,110 @@ func TestCmdMigrate_ExtraArgsRejected(t *testing.T) {
 	}
 }
 
+func TestCmdMigrate_BadFlagRejected(t *testing.T) {
+	withTestVault(t, "pw")
+	envClient(t, "https://example")
+	var out bytes.Buffer
+	err := cmdMigrate(context.Background(), []string{"--bogus"}, &out, constPrompt("pw"))
+	if err == nil || !strings.Contains(err.Error(), "migrate:") {
+		t.Errorf("got %v, want wrapped flag-parse error", err)
+	}
+}
+
+func TestCmdMigrate_ListFailureAborts(t *testing.T) {
+	// If the initial /v1/secrets call fails we have nothing to iterate;
+	// surface the error without claiming any partial success.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/secrets" {
+			w.WriteHeader(503)
+			return
+		}
+		t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+	}))
+	defer srv.Close()
+	withTestVault(t, "pw")
+	envClient(t, srv.URL)
+
+	var out bytes.Buffer
+	err := cmdMigrate(context.Background(), nil, &out, constPrompt("pw"))
+	if err == nil || !strings.Contains(err.Error(), "migrate: list") {
+		t.Errorf("got %v, want wrapped list error", err)
+	}
+}
+
+func TestCmdMigrate_PutFailureCountedNotFatal(t *testing.T) {
+	// PUT failing on one secret should be logged + counted, NOT abort
+	// the whole loop. Sibling secrets must still migrate.
+	withTestVault(t, "pw")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/v1/secrets":
+			_, _ = w.Write([]byte(`{"secrets":[{"name":"good","created_at":1,"updated_at":1},{"name":"bad","created_at":1,"updated_at":1}]}`))
+		case r.Method == "GET":
+			name := strings.TrimPrefix(r.URL.Path, "/v1/secrets/")
+			_, _ = w.Write([]byte(`{"name":"` + name + `","value":"plain","created_at":1,"updated_at":1}`))
+		case r.Method == "PUT" && strings.HasSuffix(r.URL.Path, "/bad"):
+			w.WriteHeader(500)
+			_, _ = w.Write([]byte(`{"error":"db down"}`))
+		case r.Method == "PUT":
+			_, _ = w.Write([]byte(`{"name":"good","created_at":1,"updated_at":2}`))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	envClient(t, srv.URL)
+
+	var out bytes.Buffer
+	err := cmdMigrate(context.Background(), nil, &out, constPrompt("pw"))
+	if err == nil || !strings.Contains(err.Error(), "1 secret(s) failed") {
+		t.Errorf("got %v, want '1 secret(s) failed'", err)
+	}
+	if !strings.Contains(out.String(), "migrated: good") {
+		t.Errorf("'good' should have migrated despite 'bad' failing on PUT: %q", out.String())
+	}
+	if !strings.Contains(out.String(), "error: bad: put:") {
+		t.Errorf("expected per-secret put error line for 'bad': %q", out.String())
+	}
+}
+
+func TestCmdMigrate_ContextCanceledMidLoop(t *testing.T) {
+	// Cancellation between iterations should surface as "interrupted"
+	// without touching subsequent secrets. We can't reliably cancel
+	// strictly after the first secret's PUT response is delivered
+	// (the same ctx is in-flight), so we cancel BEFORE the migrate
+	// even starts — the loop's top-of-iteration ctx.Err() check
+	// catches it before the first request escapes.
+	withTestVault(t, "pw")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Only the List call should fly out; once we're inside the loop,
+		// ctx.Err() trips the early return before any further requests.
+		if r.URL.Path == "/v1/secrets" && r.Method == "GET" {
+			_, _ = w.Write([]byte(`{"secrets":[{"name":"first"},{"name":"second"}]}`))
+			return
+		}
+		t.Errorf("unexpected request after pre-canceled context: %s %s", r.Method, r.URL.Path)
+	}))
+	defer srv.Close()
+	envClient(t, srv.URL)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // already canceled before cmdMigrate starts
+
+	var out bytes.Buffer
+	err := cmdMigrate(ctx, nil, &out, constPrompt("pw"))
+	if err == nil {
+		t.Fatal("expected context-canceled error")
+	}
+	// Either wrapErr("migrate: list", ...) or wrapErr("migrate", ...)
+	// is acceptable depending on whether the cancel lands during List
+	// or at the top of the first loop iteration; both map context.Canceled
+	// to "interrupted".
+	if err.Error() != "interrupted" {
+		t.Errorf("got %q, want %q (wrapErr should map context.Canceled)", err.Error(), "interrupted")
+	}
+}
+
 func TestRun_MigrateDispatch(t *testing.T) {
 	// Like the init dispatch test: a no-vault state lets us hit the
 	// run() switch case and the migrate-specific early-exit without
