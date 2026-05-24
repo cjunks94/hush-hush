@@ -140,23 +140,49 @@ func TestCmdPut_WithVault_WrongPassphraseFailsBeforeNetwork(t *testing.T) {
 	}
 }
 
-func TestCmdGet_NoVault_V2CiphertextSurfacesCleanError(t *testing.T) {
-	// A secret was put under a vault, then the vault was lost / never
-	// configured on this host. The CLI should refuse to print the
-	// base64 blob — that would be confusing, and the user needs to know
-	// they're missing the vault.
+func TestCmdGet_NoVault_HH2PrefixPassesThrough(t *testing.T) {
+	// Without a vault we have no key. A value with the hh2: prefix can
+	// only be (a) a legacy plaintext that happens to start with hh2: or
+	// (b) leftover ciphertext from a now-lost vault. cmdPut refuses (a)
+	// going forward, and (b) is unrecoverable anyway — passthrough is
+	// the honest answer.
 	srv := newFakeServer(t)
 	srv.gets["foo"] = Secret{Name: "foo", Value: vaultPrefix + "abcdef"}
 	t.Setenv("HUSH_CONFIG_DIR", t.TempDir())
 	envClient(t, srv.srv.URL)
 
 	var out bytes.Buffer
-	err := cmdGet(context.Background(), []string{"foo"}, &out, neverPrompt(t))
-	if err == nil {
-		t.Fatal("expected error when vault-encrypted but no vault configured")
+	if err := cmdGet(context.Background(), []string{"foo"}, &out, neverPrompt(t)); err != nil {
+		t.Fatalf("cmdGet: %v", err)
 	}
-	if !strings.Contains(err.Error(), "hush init") {
-		t.Errorf("got %v, want error mentioning `hush init`", err)
+	if out.String() != vaultPrefix+"abcdef" {
+		t.Errorf("got %q, want passthrough of %q", out.String(), vaultPrefix+"abcdef")
+	}
+}
+
+func TestCmdPut_NoVault_RejectsHH2Prefix(t *testing.T) {
+	// Reserving the hh2: prefix on plaintext writes prevents the
+	// ambiguity that would otherwise hit a user who runs `hush init`
+	// later. cmdGet's collision-avoidance leans on this being enforced.
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+	t.Setenv("HUSH_CONFIG_DIR", t.TempDir())
+	envClient(t, srv.URL)
+
+	var out bytes.Buffer
+	err := cmdPut(context.Background(), []string{"foo", vaultPrefix + "looks-like-ciphertext"}, nil, &out, neverPrompt(t))
+	if err == nil {
+		t.Fatal("expected reservation error")
+	}
+	if !strings.Contains(err.Error(), "reserved") {
+		t.Errorf("got %v, want error mentioning the reserved prefix", err)
+	}
+	if called {
+		t.Errorf("server was hit despite the rejection — write should fail before any I/O")
 	}
 }
 
@@ -217,7 +243,10 @@ func TestUnlockIfPresent_PromptErrorPropagates(t *testing.T) {
 func TestMaybeDecrypt_TableDriven(t *testing.T) {
 	// Pin maybeDecrypt's decision tree explicitly. The integration
 	// tests above hit each leaf, but having a focused test catches
-	// regressions that wouldn't surface as a black-box CLI failure.
+	// regressions that wouldn't surface as a black-box CLI failure —
+	// including the name-AAD-binding case, which would otherwise only
+	// fail in the primitive test in vault_test.go (i.e. a wiring bug
+	// that hardcoded the name in cmdGet wouldn't be caught here).
 	key := make([]byte, keyBytes)
 	for i := range key {
 		key[i] = 0x42
@@ -228,32 +257,39 @@ func TestMaybeDecrypt_TableDriven(t *testing.T) {
 	}
 
 	cases := []struct {
-		name        string
-		key         []byte
-		secretName  string
-		wireValue   string
-		want        string
-		wantErrHas  string // substring; "" = expect nil err
+		desc       string
+		key        []byte
+		secretName string
+		wireValue  string
+		want       string
+		wantErr    error  // expected sentinel via errors.Is; nil = check wantErrHas
+		wantErrHas string // substring; "" = expect nil err
 	}{
-		{"no vault + plaintext passes through", nil, "foo", "plain", "plain", ""},
-		{"no vault + ciphertext refuses", nil, "foo", encrypted, "", "hush init"},
-		{"vault + plaintext nudges migrate", key, "foo", "plain", "", "hush migrate"},
-		{"vault + ciphertext decrypts", key, "foo", encrypted, "real-value", ""},
+		{"no vault + plaintext passes through", nil, "foo", "plain", "plain", nil, ""},
+		{"no vault + hh2 prefix also passes through", nil, "foo", encrypted, encrypted, nil, ""},
+		{"vault + plaintext nudges migrate", key, "foo", "plain", "", nil, "hush migrate"},
+		{"vault + ciphertext decrypts", key, "foo", encrypted, "real-value", nil, ""},
+		{"vault + ciphertext with mismatched name rejects", key, "bar", encrypted, "", errBadPassphrase, ""},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.desc, func(t *testing.T) {
 			got, err := maybeDecrypt(tc.key, tc.secretName, tc.wireValue)
-			if tc.wantErrHas == "" {
+			switch {
+			case tc.wantErr != nil:
+				if !errors.Is(err, tc.wantErr) {
+					t.Errorf("got %v, want %v", err, tc.wantErr)
+				}
+			case tc.wantErrHas != "":
+				if err == nil || !strings.Contains(err.Error(), tc.wantErrHas) {
+					t.Errorf("got %v, want error containing %q", err, tc.wantErrHas)
+				}
+			default:
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
 				}
 				if got != tc.want {
 					t.Errorf("got %q, want %q", got, tc.want)
 				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), tc.wantErrHas) {
-				t.Errorf("got %v, want error containing %q", err, tc.wantErrHas)
 			}
 		})
 	}

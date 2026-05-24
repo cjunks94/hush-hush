@@ -243,27 +243,29 @@ func cmdGet(ctx context.Context, args []string, stdout io.Writer, promptFn func(
 
 // maybeDecrypt is the bridge between the wire format and the user-facing
 // value. Decision tree:
+//   - no vault                            → passthrough (we have no key
+//     to decrypt with; the hh2: prefix on a no-vault value can only be
+//     a legitimate plaintext that happens to start with it)
 //   - vault active + value has hh2: prefix → decrypt with name-bound AAD
-//   - vault active + value is plaintext   → refuse, point at hush migrate
-//   - no vault    + value is plaintext   → pass through (legacy v1)
-//   - no vault    + value has hh2: prefix → return a clear error so the
-//     user doesn't get a base64 blob printed at them
+//   - vault active + value is plaintext    → refuse, point at hush migrate
+//
+// Collision note: cmdPut refuses to write plaintext that starts with
+// hh2: when no vault is active, so a no-vault read of a hh2:-prefixed
+// value can only be a legacy v1 value from before that check existed.
+// Passing it through is the safe choice — the user can copy it and
+// decide what to do.
 func maybeDecrypt(key []byte, name, wireValue string) (string, error) {
-	hasPrefix := strings.HasPrefix(wireValue, vaultPrefix)
-	switch {
-	case key != nil && hasPrefix:
+	if key == nil {
+		return wireValue, nil
+	}
+	if strings.HasPrefix(wireValue, vaultPrefix) {
 		pt, err := decryptWireFormat(key, wireValue, []byte(name))
 		if err != nil {
 			return "", err
 		}
 		return string(pt), nil
-	case key != nil && !hasPrefix:
-		return "", fmt.Errorf("%q is a v1 plaintext secret; run `hush migrate` to convert it", name)
-	case key == nil && hasPrefix:
-		return "", fmt.Errorf("%q is encrypted but no vault is configured; run `hush init` and `hush migrate`", name)
-	default:
-		return wireValue, nil
 	}
+	return "", fmt.Errorf("%q is a v1 plaintext secret; run `hush migrate` to convert it", name)
 }
 
 func cmdPut(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, promptFn func(prompt string) (string, error)) error {
@@ -322,6 +324,13 @@ func cmdPut(ctx context.Context, args []string, stdin io.Reader, stdout io.Write
 		if err != nil {
 			return fmt.Errorf("put: encrypt: %w", err)
 		}
+	} else if strings.HasPrefix(value, vaultPrefix) {
+		// Reserve the hh2: prefix on the plaintext write path. Without
+		// this, a no-vault user could put a value like "hh2:something"
+		// today and find it ambiguous tomorrow after `hush init` — the
+		// get path can't tell ciphertext from plaintext-that-looks-like-
+		// ciphertext.
+		return fmt.Errorf("put: values starting with %q are reserved for client-encrypted secrets; run `hush init` to encrypt or choose a different value", vaultPrefix)
 	}
 
 	c, err := resolveClient(*flagURL, *flagToken)

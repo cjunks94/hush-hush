@@ -16,10 +16,15 @@ import (
 // ---- client method tests ----
 
 // neverPrompt is a stub passed to cmdGet/cmdPut in tests where no vault
-// is configured, so promptFn must never be invoked. If it is, the test
-// fails loudly instead of hanging on a real TTY read.
-func neverPrompt(*testing.T) func(string) (string, error) {
-	return func(string) (string, error) { return "", nil }
+// is configured, so promptFn must never be invoked. If it is, t.Fatalf
+// breaks the test immediately — silent default-on-call would let a
+// regression silently bypass an unexpected vault prompt.
+func neverPrompt(t *testing.T) func(string) (string, error) {
+	return func(prompt string) (string, error) {
+		t.Helper()
+		t.Fatalf("unexpected prompt: %q", prompt)
+		return "", nil
+	}
 }
 
 func TestClient_GetRoundTrip(t *testing.T) {
